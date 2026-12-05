@@ -1,0 +1,261 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no,viewport-fit=cover">
+<title>Capacity Counter</title>
+<!-- These tags only matter for the web/iPhone version (Add to Home Screen). The Android app ignores them. -->
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Capacity">
+<meta name="theme-color" content="#121212">
+<style>
+:root{--accent:#2e7d32;--bg:#121212;--fg:#fff;--card:#1e1e1e;--muted:#9a9a9a;--warn:#f9a825;--full:#d32f2f}
+body.light{--bg:#f2f2f2;--fg:#111;--card:#fff;--muted:#666}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--fg);font:16px system-ui,sans-serif;display:flex;flex-direction:column;user-select:none;-webkit-user-select:none;touch-action:manipulation;
+  padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)} /* keeps clear of the iPhone notch and home bar */
+main{flex:1;overflow:auto;padding:16px;display:none;flex-direction:column}
+main.on{display:flex}
+nav{display:flex;background:var(--card)}
+nav button{flex:1;padding:16px 0;background:none;border:0;color:var(--muted);font-size:15px}
+nav button.on{color:var(--fg);box-shadow:inset 0 3px var(--state)}
+h1{font-size:18px;margin:0;text-align:center;color:var(--muted);font-weight:500}
+#count{font-size:30vw;font-weight:700;text-align:center;line-height:1;margin:auto 0 0;color:var(--state)}
+#of{text-align:center;color:var(--muted);font-size:20px;margin-bottom:12px}
+#bar{height:12px;border-radius:6px;background:var(--card);overflow:hidden;margin-bottom:auto}
+#bar div{height:100%;background:var(--state);transition:width .15s}
+.btns{display:flex;gap:12px;margin-top:16px}
+.btns button{border:0;border-radius:20px;font-size:56px;color:#fff;height:28vh}
+#minus{flex:1;background:#555}
+#plus{flex:2;background:var(--state)}
+.btns button:active{opacity:.7}
+#pop{position:fixed;top:calc(12px + env(safe-area-inset-top));left:12px;right:12px;padding:20px;border-radius:14px;color:#fff;font-size:22px;font-weight:700;text-align:center;display:none;box-shadow:0 6px 24px #000a}
+label{display:flex;justify-content:space-between;align-items:center;gap:12px;background:var(--card);padding:14px;border-radius:12px;margin-bottom:10px}
+input,select{font:inherit;background:var(--bg);color:var(--fg);border:1px solid var(--muted);border-radius:8px;padding:8px;width:45%}
+input[type=checkbox]{width:24px;height:24px}
+input[type=color]{padding:2px;height:40px}
+.plain{background:var(--card);color:var(--fg);border:1px solid var(--muted);border-radius:12px;padding:14px;font:inherit;margin-bottom:10px}
+.danger{color:#ff6b6b;border-color:#ff6b6b}
+svg{width:100%;height:180px;flex-shrink:0;background:var(--card);border-radius:12px;margin:10px 0}
+#stats{color:var(--muted);text-align:center;margin-bottom:8px}
+table{width:100%;border-collapse:collapse}
+td{padding:8px 6px;border-bottom:1px solid var(--card)}
+td:last-child{text-align:right;font-weight:700}
+td:nth-child(2){color:var(--muted)}
+</style>
+</head>
+<body>
+<div id="pop" role="alert"></div>
+
+<main id="counter" class="on">
+  <h1 id="name"></h1>
+  <div id="count" aria-live="polite">0</div>
+  <div id="of"></div>
+  <div id="bar"><div></div></div>
+  <div class="btns">
+    <button id="minus" aria-label="One out">−</button>
+    <button id="plus" aria-label="One in">+</button>
+  </div>
+  <button class="plain" id="undo" style="margin:12px 0 0">Undo last tap</button>
+</main>
+
+<main id="history">
+  <select id="range" style="width:100%" aria-label="History range"></select>
+  <svg id="chart" viewBox="0 0 300 100" preserveAspectRatio="none" role="img" aria-label="Count over time"></svg>
+  <div id="stats"></div>
+  <button class="plain" id="export">Export all history (CSV file)</button>
+  <button class="plain danger" id="clear">Clear history</button>
+  <table id="log"></table>
+</main>
+
+<main id="settings">
+  <label>Name <input id="s-name" maxlength="30"></label>
+  <label>Allowed (capacity) <input id="s-cap" type="number" min="1" inputmode="numeric"></label>
+  <label>Warn when this % full <input id="s-warnPct" type="number" min="1" max="99" inputmode="numeric"></label>
+  <label>Colour <input id="s-accent" type="color"></label>
+  <label>Light theme <input id="s-light" type="checkbox"></label>
+  <label>Vibrate on alerts <input id="s-vibe" type="checkbox"></label>
+  <label>Sound on alerts <input id="s-sound" type="checkbox"></label>
+  <label>Notification on alerts <input id="s-notify" type="checkbox"></label>
+  <button class="plain" id="session">Start new session (count back to 0)</button>
+  <button class="plain danger" id="reset">Reset count to 0</button>
+</main>
+
+<nav>
+  <button data-tab="counter" class="on">Counter</button>
+  <button data-tab="history">History</button>
+  <button data-tab="settings">Settings</button>
+</nav>
+
+<script src="logic.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const MAX_HISTORY = 5000; // oldest entries drop off after this
+// history: [time, count] per change. sessions: start time of each session. undo: the count before the last tap, or null.
+const d = Object.assign({ count: 0, history: [], sessions: [], undo: null }, JSON.parse(localStorage.cc || '{}'));
+d.s = Object.assign({ name: 'Capacity', cap: 100, warnPct: 80, accent: '#2e7d32', light: false, vibe: true, sound: true, notify: true }, d.s);
+const save = () => localStorage.cc = JSON.stringify(d);
+
+function render() {
+  const { cap, warnPct } = d.s;
+  const state = d.count >= cap ? 'var(--full)' : d.count >= warnAt(cap, warnPct) && warnAt(cap, warnPct) < cap ? 'var(--warn)' : 'var(--accent)';
+  document.body.style.setProperty('--accent', d.s.accent);
+  document.body.style.setProperty('--state', state);
+  document.body.classList.toggle('light', d.s.light);
+  $('name').textContent = d.s.name;
+  $('count').textContent = d.count;
+  $('of').textContent = d.count >= cap ? `FULL — allowed ${cap}` : `of ${cap} · ${cap - d.count} left`;
+  $('bar').firstElementChild.style.width = Math.min(100, d.count / cap * 100) + '%';
+  if (d.count < cap && $('pop').dataset.kind === 'full') $('pop').style.display = 'none';
+  $('undo').style.visibility = d.undo == null ? 'hidden' : 'visible';
+}
+
+let popTimer;
+function popup(kind, text) {
+  const p = $('pop');
+  p.textContent = text; p.dataset.kind = kind;
+  p.style.background = `var(--${kind})`; p.style.display = 'block';
+  clearTimeout(popTimer);
+  if (kind === 'warn') popTimer = setTimeout(() => p.style.display = 'none', 4000); // "full" stays until tapped
+}
+$('pop').onclick = () => $('pop').style.display = 'none';
+
+// Web/iPhone only: iPhones can't vibrate from a web app, so alerts beep instead (1 beep = nearly full, 3 = full).
+let audio;
+function beep(full) {
+  audio = audio || new (window.AudioContext || window.webkitAudioContext)();
+  audio.resume();
+  for (let i = 0; i < (full ? 3 : 1); i++) {
+    const osc = audio.createOscillator(), gain = audio.createGain(), t = audio.currentTime + i * 0.3;
+    osc.frequency.value = full ? 880 : 660; gain.gain.value = 0.5;
+    osc.connect(gain).connect(audio.destination); osc.start(t); osc.stop(t + 0.2);
+  }
+}
+
+function change(delta) {
+  // Browsers only allow the permission question during a tap, so ask on the first one.
+  if (!window.Android && d.s.notify && window.Notification && Notification.permission === 'default') Notification.requestPermission();
+  const r = step(d.count, delta, d.s.cap, d.s.warnPct);
+  if (r.count === d.count) return;
+  d.undo = d.count;
+  d.count = r.count;
+  d.history.push([Date.now(), d.count]);
+  if (d.history.length > MAX_HISTORY) d.history.shift();
+  save(); render();
+  if (!r.alert) return;
+  const full = r.alert === 'full';
+  const text = full ? `FULL: ${d.count} of ${d.s.cap}` : `Nearly full: ${d.count} of ${d.s.cap}`;
+  popup(r.alert, text);
+  // window.Android is the bridge from MainActivity.java. Without it we are the web/iPhone version.
+  if (window.Android) {
+    if (d.s.vibe) Android.vibrate(full);
+    if (d.s.notify) Android.post(d.s.name, text);
+    return;
+  }
+  if (d.s.vibe && navigator.vibrate) navigator.vibrate(full ? [0, 600, 150, 600] : 300);
+  if (d.s.sound) beep(full);
+  if (d.s.notify && navigator.serviceWorker && window.Notification && Notification.permission === 'granted')
+    navigator.serviceWorker.ready.then(reg => reg.showNotification(d.s.name, { body: text }));
+}
+$('plus').onclick = () => change(1);
+$('minus').onclick = () => change(-1);
+// Takes the last tap back out of the history too, so a mis-tap leaves no trace. One level only.
+$('undo').onclick = () => { d.history.pop(); d.count = d.undo; d.undo = null; save(); render(); };
+
+const stamp = t => new Date(t).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' });
+function buildRanges() {
+  const keep = $('range').value, last = d.sessions.length - 1;
+  let html = '';
+  for (let i = last; i >= 0; i--) {
+    const empty = !d.history.some(e => sessionOf(d.sessions, e[0]) === i + 1); // old sessions trimmed out of history
+    if (i === last || !empty) html += `<option value="s${i}">${i === last ? 'This session' : 'Session'} — started ${stamp(d.sessions[i])}</option>`;
+  }
+  $('range').innerHTML = html + '<option value="today">Today</option><option value="7">Last 7 days</option><option value="all">All</option>';
+  $('range').value = keep;
+  if (!$('range').value) $('range').selectedIndex = 0; // first open, or the selected session no longer exists
+}
+
+function renderHistory() {
+  const range = $('range').value, now = new Date();
+  let from = 0, to = Infinity;
+  if (range[0] === 's') { from = d.sessions[+range.slice(1)]; to = d.sessions[+range.slice(1) + 1] || Infinity; }
+  else if (range === 'today') from = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  else if (range !== 'all') from = now - range * 864e5;
+  const h = d.history.filter(e => e[0] >= from && e[0] < to);
+  const peak = h.reduce((m, e) => e[1] > m[1] ? e : m, [0, 0]);
+  const time = t => new Date(t).toLocaleString([], range === 'today' ? { timeStyle: 'medium' } : { dateStyle: 'short', timeStyle: 'medium' });
+  $('stats').textContent = h.length ? `${h.length} changes · peak ${peak[1]} at ${time(peak[0])}` : 'No history in this range yet';
+
+  const top = Math.max(d.s.cap, peak[1]) * 1.05, t0 = h.length ? h[0][0] : 0, span = h.length ? Math.max(1, h[h.length - 1][0] - t0) : 1;
+  const y = c => (100 - c / top * 100).toFixed(1);
+  let pts = '', prev = null;
+  for (const [t, c] of h) { // stepped line: the count holds until the next change
+    const x = ((t - t0) / span * 300).toFixed(1);
+    if (prev !== null) pts += `${x},${y(prev)} `;
+    pts += `${x},${y(c)} `; prev = c;
+  }
+  $('chart').innerHTML = `<line x1="0" x2="300" y1="${y(d.s.cap)}" y2="${y(d.s.cap)}" stroke="var(--full)" stroke-dasharray="4" vector-effect="non-scaling-stroke"/>` +
+    `<polyline points="${pts}" fill="none" stroke="var(--accent)" stroke-width="2" vector-effect="non-scaling-stroke"/>`;
+
+  // shortcut: shows only the newest 300 rows, add paging if anyone needs to scroll further back
+  $('log').innerHTML = h.slice(-300).reverse().map((e, i, a) => {
+    const before = a[i + 1], diff = before ? e[1] - before[1] : 0;
+    return `<tr><td>${time(e[0])}</td><td>${diff > 0 ? '▲ in' : diff < 0 ? '▼ out' : ''}</td><td>${e[1]}</td></tr>`;
+  }).join('');
+}
+$('range').onchange = renderHistory;
+
+for (const b of document.querySelectorAll('nav button')) b.onclick = () => {
+  for (const x of document.querySelectorAll('nav button, main')) x.classList.toggle('on', x === b || x.id === b.dataset.tab);
+  if (b.dataset.tab === 'history') { buildRanges(); renderHistory(); }
+};
+
+for (const k of Object.keys(d.s)) {
+  const el = $('s-' + k), box = el.type === 'checkbox';
+  box ? el.checked = d.s[k] : el.value = d.s[k];
+  el.onchange = () => {
+    let v = box ? el.checked : el.type === 'number' ? Math.round(+el.value) : el.value;
+    if (k === 'cap') v = Math.max(1, v || 1);
+    if (k === 'warnPct') v = Math.min(99, Math.max(1, v || 80));
+    if (k === 'name') v = v.trim() || 'Capacity';
+    if (!box) el.value = v;
+    d.s[k] = v; save(); render();
+  };
+}
+$('reset').onclick = () => { if (confirm('Reset the count to 0?')) change(-d.count); };
+$('clear').onclick = () => { if (confirm('Delete all history? This cannot be undone.')) { d.history = []; d.sessions = []; d.undo = null; save(); render(); buildRanges(); renderHistory(); } };
+$('session').onclick = () => {
+  if (!confirm('Start a new session? The count goes back to 0. History is kept.')) return;
+  const now = Date.now();
+  d.sessions.push(now); d.count = 0; d.undo = null;
+  d.history.push([now, 0]); // so the new session's chart starts at 0
+  save(); render();
+  buildRanges(); $('range').selectedIndex = 0; // History now opens on the new session
+};
+$('export').onclick = () => {
+  const name = `capacity-${new Date().toISOString().slice(0, 10)}.csv`;
+  const csv = toCsv(d.history, d.sessions);
+  if (window.Android) return Android.exportCsv(name, csv);
+  const file = new File([csv], name, { type: 'text/csv' });
+  if (navigator.canShare && navigator.canShare({ files: [file] })) return navigator.share({ files: [file] }).catch(() => {}); // iPhone share sheet
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(file); a.download = name; a.click();
+};
+
+if (window.Android) $('s-sound').parentElement.style.display = 'none'; // Android's notification already makes a sound
+else {
+  if (!navigator.vibrate) $('s-vibe').parentElement.style.display = 'none'; // iPhone: no vibration from web apps
+  if (navigator.serviceWorker) navigator.serviceWorker.register('sw.js'); // offline copy
+  // Keep the screen on. The lock is dropped whenever the app is hidden, so take it again on return.
+  const awake = () => navigator.wakeLock && document.visibilityState === 'visible' && navigator.wakeLock.request('screen').catch(() => {});
+  awake(); document.addEventListener('visibilitychange', awake);
+}
+
+render();
+</script>
+</body>
+</html>
