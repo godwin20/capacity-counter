@@ -42,6 +42,13 @@ input[type=color]{padding:2px;height:40px}
 .danger{color:#ff6b6b;border-color:#ff6b6b}
 svg{width:100%;height:180px;flex-shrink:0;background:var(--card);border-radius:12px;margin:10px 0}
 #stats{color:var(--muted);text-align:center;margin-bottom:8px}
+#totals{display:flex;gap:10px;margin-bottom:10px}
+#totals div{flex:1;background:var(--card);border-radius:12px;padding:12px;text-align:center;color:var(--muted)}
+#totals b{display:block;font-size:32px;color:var(--fg)}
+#batches{margin-bottom:16px}
+th{text-align:left;padding:8px 6px;color:var(--muted);font-weight:500}
+th:last-child{text-align:right}
+h2{font-size:16px;margin:8px 0;color:var(--muted);font-weight:500}
 table{width:100%;border-collapse:collapse}
 td{padding:8px 6px;border-bottom:1px solid var(--card)}
 td:last-child{text-align:right;font-weight:700}
@@ -67,6 +74,12 @@ td:nth-child(2){color:var(--muted)}
   <select id="range" style="width:100%" aria-label="History range"></select>
   <svg id="chart" viewBox="0 0 300 100" preserveAspectRatio="none" role="img" aria-label="Count over time"></svg>
   <div id="stats"></div>
+  <div id="totals"></div>
+  <label>In and out by time block
+    <select id="batch"><option value="15">15 minutes</option><option value="30">30 minutes</option><option value="60">1 hour</option></select>
+  </label>
+  <table id="batches"></table>
+  <h2>Every change</h2>
   <button class="plain" id="export">Export all history (CSV file)</button>
   <button class="plain danger" id="clear">Clear history</button>
   <table id="log"></table>
@@ -190,6 +203,11 @@ function renderHistory() {
   const time = t => new Date(t).toLocaleString([], range === 'today' ? { timeStyle: 'medium' } : { dateStyle: 'short', timeStyle: 'medium' });
   $('stats').textContent = h.length ? `${h.length} changes · peak ${peak[1]} at ${time(peak[0])}` : 'No history in this range yet';
 
+  const b = batches(d.history, d.sessions, from, to, $('batch').value * 60000);
+  $('totals').innerHTML = `<div><b>${b.total.in}</b>counted in</div><div><b>${b.total.out}</b>counted out</div>`;
+  $('batches').innerHTML = '<tr><th>From</th><th>In</th><th>Out</th><th>Count at end</th></tr>' +
+    b.rows.reverse().map(r => `<tr><td>${range === 'today' ? new Date(r.start).toLocaleTimeString([], { timeStyle: 'short' }) : stamp(r.start)}</td><td>${r.in}</td><td>${r.out}</td><td>${r.count}</td></tr>`).join('');
+
   const top = Math.max(d.s.cap, peak[1]) * 1.05, t0 = h.length ? h[0][0] : 0, span = h.length ? Math.max(1, h[h.length - 1][0] - t0) : 1;
   const y = c => (100 - c / top * 100).toFixed(1);
   let pts = '', prev = null;
@@ -207,7 +225,7 @@ function renderHistory() {
     return `<tr><td>${time(e[0])}</td><td>${diff > 0 ? '▲ in' : diff < 0 ? '▼ out' : ''}</td><td>${e[1]}</td></tr>`;
   }).join('');
 }
-$('range').onchange = renderHistory;
+$('range').onchange = $('batch').onchange = renderHistory;
 
 for (const b of document.querySelectorAll('nav button')) b.onclick = () => {
   for (const x of document.querySelectorAll('nav button, main')) x.classList.toggle('on', x === b || x.id === b.dataset.tab);

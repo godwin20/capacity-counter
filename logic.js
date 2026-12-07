@@ -21,4 +21,22 @@ function toCsv(history, sessions) {
   return 'session,time,count\n' + history.map(([t, c]) => `${sessionOf(sessions, t)},${stamp(t)},${c}\n`).join('');
 }
 
-if (typeof module !== 'undefined') module.exports = { step, warnAt, sessionOf, toCsv };
+// Totals the ins and outs between from and to, overall and per time block of `size` ms (blocks line up with the local clock).
+// A session start drops the count to 0; that is not people leaving, so it is skipped.
+// shortcut: "Reset count to 0" is counted as that many out, give it its own marker if that ever matters.
+function batches(history, sessions, from, to, size) {
+  const rows = [], total = { in: 0, out: 0 };
+  let prev = 0;
+  for (const [t, c] of history) {
+    const diff = c - prev; prev = c;
+    if (t < from || t >= to || sessions.includes(t)) continue;
+    const off = new Date(t).getTimezoneOffset() * 60000, start = Math.floor((t - off) / size) * size + off;
+    let row = rows[rows.length - 1];
+    if (!row || row.start !== start) rows.push(row = { start, in: 0, out: 0, count: c });
+    const side = diff > 0 ? 'in' : 'out';
+    row[side] += Math.abs(diff); total[side] += Math.abs(diff); row.count = c;
+  }
+  return { total, rows };
+}
+
+if (typeof module !== 'undefined') module.exports = { step, warnAt, sessionOf, toCsv, batches };
