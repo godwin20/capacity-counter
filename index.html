@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no,viewport-fit=cover">
 <title>Capacity Counter</title>
-<!-- These tags only matter for the web/iPhone version (Add to Home Screen). The Android app ignores them. -->
+<!-- These tags only matter for the web/iPhone version (Add to Home Screen). The Android app (same file) ignores them. -->
 <link rel="manifest" href="manifest.json">
 <link rel="apple-touch-icon" href="icon.png">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -60,6 +60,7 @@ td:nth-child(2){color:var(--muted)}
 
 <main id="counter" class="on">
   <h1 id="name"></h1>
+  <h1 id="linked" style="font-size:14px"></h1>
   <div id="count" aria-live="polite">0</div>
   <div id="of"></div>
   <div id="bar"><div></div></div>
@@ -96,6 +97,14 @@ td:nth-child(2){color:var(--muted)}
   <label>Notification on alerts <input id="s-notify" type="checkbox"></label>
   <button class="plain" id="session">Start new session (count back to 0)</button>
   <button class="plain danger" id="reset">Reset count to 0</button>
+  <div id="team">
+    <h2>Team link: share one count with other phones</h2>
+    <label id="t-urlrow">Server address <input id="t-url" type="url" autocapitalize="off" placeholder="https://..."></label>
+    <label>Team code <input id="t-code" autocomplete="off" autocapitalize="off"></label>
+    <label>Location <input id="t-loc" maxlength="30" placeholder="e.g. Front door"></label>
+    <button class="plain" id="t-link" style="width:100%"></button>
+    <a class="plain" id="t-cmd" target="_blank" style="display:block;text-align:center;text-decoration:none">Open command screen (all locations)</a>
+  </div>
 </main>
 
 <nav>
@@ -125,6 +134,13 @@ function render() {
   $('bar').firstElementChild.style.width = Math.min(100, d.count / cap * 100) + '%';
   if (d.count < cap && $('pop').dataset.kind === 'full') $('pop').style.display = 'none';
   $('undo').style.visibility = d.undo == null ? 'hidden' : 'visible';
+  $('linked').textContent = linkNote || (d.link ? `Linked: ${d.link.loc}` : '');
+  $('t-link').textContent = d.link ? `Unlink from "${d.link.loc}"` : 'Link this phone';
+  $('t-url').disabled = $('t-code').disabled = $('t-loc').disabled = !!d.link;
+  if (d.link) { $('t-loc').value = d.link.loc; $('t-url').value = d.link.url; }
+  $('t-urlrow').style.display = served ? 'none' : '';
+  $('t-cmd').style.display = d.link || served ? 'block' : 'none';
+  $('t-cmd').href = base() + 'command.html';
 }
 
 let popTimer;
@@ -158,7 +174,11 @@ function change(delta) {
   d.count = r.count;
   d.history.push([Date.now(), d.count]);
   if (d.history.length > MAX_HISTORY) d.history.shift();
-  save(); render();
+  moved(r.count - d.undo);
+  save(); render(); sync();
+  alertFor(r);
+}
+function alertFor(r) {
   if (!r.alert) return;
   const full = r.alert === 'full';
   const text = full ? `FULL: ${d.count} of ${d.s.cap}` : `Nearly full: ${d.count} of ${d.s.cap}`;
@@ -177,7 +197,60 @@ function change(delta) {
 $('plus').onclick = () => change(1);
 $('minus').onclick = () => change(-1);
 // Takes the last tap back out of the history too, so a mis-tap leaves no trace. One level only.
-$('undo').onclick = () => { d.history.pop(); d.count = d.undo; d.undo = null; save(); render(); };
+$('undo').onclick = () => {
+  const diff = d.undo - d.count;
+  if (d.link) diff < 0 ? d.link.in += diff : d.link.out -= diff; // take the tap back out of the shared totals
+  d.history.pop(); d.count = d.undo; d.undo = null; save(); render(); sync();
+};
+
+// ---- Team link: shares one count per location through the team server (the TrueNAS app). ----
+// d.link = { url, code, loc, id, in, out }: this phone's own running totals for the location.
+// url is '' when this page itself comes from the team server, otherwise the server's address.
+// The server adds up every phone's totals, so the phone can count with no signal and catch up later.
+function moved(diff) { if (d.link) diff > 0 ? d.link.in += diff : d.link.out -= diff; }
+let busy = false, linkNote = '', served = false; // served: this page came from the team server
+const base = () => d.link && d.link.url ? d.link.url + '/' : '';
+async function sync() {
+  if (!d.link || busy) return;
+  busy = true;
+  const l = d.link, sent = { in: l.in, out: l.out };
+  try {
+    const r = await fetch(base() + 'api/sync', { method: 'POST', body: JSON.stringify({ code: l.code, loc: l.loc, id: l.id, cap: d.s.cap, ...sent }) });
+    if (r.status === 403) { delete d.link; linkNote = 'Wrong team code. Not linked.'; save(); }
+    else if (!r.ok) throw 0;
+    else if (d.link === l) {
+      const count = Math.max(0, (await r.json())[l.loc].count + (l.in - sent.in) - (l.out - sent.out)); // plus taps made while waiting
+      linkNote = '';
+      if (count !== d.count) { // another phone counted
+        const step2 = step(d.count, count - d.count, d.s.cap, d.s.warnPct);
+        if (d.undo != null) d.undo += count - d.count;
+        d.count = count;
+        d.history.push([Date.now(), count]);
+        if (d.history.length > MAX_HISTORY) d.history.shift();
+        save(); alertFor(step2);
+      }
+    }
+  } catch (e) { linkNote = 'No signal. Counting on this phone, will catch up.'; }
+  busy = false;
+  render();
+}
+$('t-link').onclick = () => {
+  if (d.link) { if (confirm('Unlink this phone? It keeps its current count.')) { delete d.link; linkNote = ''; save(); render(); } return; }
+  const code = $('t-code').value.trim(), loc = $('t-loc').value.trim();
+  let url = '';
+  if (!served) {
+    url = $('t-url').value.trim().replace(/\/(command\.html)?$/, '').replace(/\/+$/, '');
+    if (!url) return alert('Type the server address first.');
+    if (!/^https?:\/\//.test(url)) url = 'https://' + url;
+    if (location.protocol === 'https:' && url.startsWith('http:')) return alert('This needs the https address of the server.');
+  }
+  if (!code || !loc) return alert('Type the team code and a location name first.');
+  if (d.count && !confirm(`This phone's count (${d.count}) will be added to the total for "${loc}". Reset to 0 first if those people are already counted there.`)) return;
+  d.link = { url, code, loc, id: Math.random().toString(36).slice(2) + Date.now().toString(36), in: d.count, out: 0 };
+  d.undo = null; save(); render(); sync();
+};
+fetch('ping').then(r => r.text()).then(t => { served = t === 'capacity-team'; render(); }).catch(() => {});
+setInterval(() => document.hidden || sync(), 3000); sync();
 
 const stamp = t => new Date(t).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' });
 function buildRanges() {
@@ -249,9 +322,11 @@ $('clear').onclick = () => { if (confirm('Delete all history? This cannot be und
 $('session').onclick = () => {
   if (!confirm('Start a new session? The count goes back to 0. History is kept.')) return;
   const now = Date.now();
+  // shortcut: when linked, other phones and the command screen see a new session as that many counted out.
+  if (d.link) d.link.out += d.count;
   d.sessions.push(now); d.count = 0; d.undo = null;
   d.history.push([now, 0]); // so the new session's chart starts at 0
-  save(); render();
+  save(); render(); sync();
   buildRanges(); $('range').selectedIndex = 0; // History now opens on the new session
 };
 $('export').onclick = () => {
